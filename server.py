@@ -1759,7 +1759,7 @@ def autobind(pid):
 
 
 class Handler(SimpleHTTPRequestHandler):
-    server_version = "FillViewer/1.0"
+    server_version = "FillViewer/0.2.0"
 
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
