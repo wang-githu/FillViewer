@@ -1,4 +1,4 @@
 {
-  "_说明": "写值白名单：names 里列出的变量才允许 POST /api/write（还必须在 data/vartable.json 里 w=1）。留空表示不额外限制。改完需要重启服务。",
+  "_说明": "写值白名单。服务端 write_permitted() 的判定顺序是：① config.json 里 readOnly=true → 一律拒绝（reason=readOnly）；② 变量名出现在下面 names 里 → 直接放行（reason=allowlist，不再检查 vartable）；③ 否则查 data/vartable.json：该变量存在且 w=1 才放行，w!=1 报 vartable-readonly、查不到报 not-in-vartable。names 留空表示只走第 ③ 步。改完需重启服务。",
   "names": []
 }

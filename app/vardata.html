@@ -211,11 +211,15 @@ function render() {
       if (!/^(true|false)$/i.test(v) && !isNaN(Number(v))) v = Number(v);
       b.disabled = true;
       try {
+        // 写值需一次性确认 token（审核 P0-3）：先取 token 再提交
+        const tk = await fetch('/api/write/token', { cache: 'no-store' }).then(x => x.json());
+        if (!tk || !tk.t) { toast('取写入令牌失败，请刷新页面后重试'); b.disabled = false; return; }
         const r = await fetch('/api/write', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ n, v })
+          body: JSON.stringify({ n, v, t: tk.t })
         }).then(x => x.json());
-        if (r.errorcode || r.err) toast(`写入失败：${r.err || ('errorcode ' + r.errorcode)}`);
+        if (r.ok === false || r.error) toast(`写入失败：${r.error || r.reason || '被服务端拒绝'}`);
+        else if (r.errorcode || r.err) toast(`写入失败：${r.err || ('errorcode ' + r.errorcode)}`);
         else toast(`已写入 ${n} = ${v}`);
         await detect([{ n: n }]);
         render();

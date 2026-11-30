@@ -123,9 +123,15 @@ def reload_cfg():
 def sec(key):
     """取安全策略项，类型跟随 SEC_DEFAULTS。"""
     dflt = SEC_DEFAULTS.get(key)
-    if key not in _cfg:
-        return dflt
-    v = _cfg.get(key)
+    if key in _cfg:
+        v = _cfg.get(key)
+    else:
+        # 兼容旧写法：安全项写在 "security" 嵌套对象里（早期 config.example.json 如此）
+        _nested = _cfg.get("security")
+        if isinstance(_nested, dict) and key in _nested:
+            v = _nested.get(key)
+        else:
+            return dflt
     if isinstance(dflt, bool):
         if isinstance(v, str):
             return v.strip().lower() in ("1", "true", "yes", "on")
