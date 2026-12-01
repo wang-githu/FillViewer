@@ -491,6 +491,123 @@ def apply_autostart(on):
     return autostart_enabled()
 
 
+# 判断一个自启项是不是「我们的」：看名字，或在二进制里找关键串（.lnk 存 UTF-16LE 路径）
+FILLVIEWER_HINTS = ("fillviewer", "3d运行画面", "启动3d运行画面", "start_server.cmd")
+
+
+def _looks_like_fillviewer(name, blob=b""):
+    s = (name or "").lower()
+    if any(h in s for h in FILLVIEWER_HINTS):
+        return True
+    if blob:
+        for enc in ("utf-16-le", "gbk", "utf-8"):
+            try:
+                t = blob.decode(enc, "ignore").lower()
+            except Exception:
+                continue
+            if any(h in t for h in FILLVIEWER_HINTS):
+                return True
+    return False
+
+
+def autostart_scan():
+    """列出这台机器上所有会让 FillViewer 开机自启的入口（只读）。"""
+    items = []
+    d = startup_dir()
+    if os.path.isdir(d):
+        for f in sorted(os.listdir(d)):
+            p = os.path.join(d, f)
+            if not os.path.isfile(p) or f.lower() == "desktop.ini":
+                continue
+            try:
+                blob = b""
+                if f.lower().endswith(".lnk"):
+                    with open(p, "rb") as fh:
+                        blob = fh.read(65536)
+                if not _looks_like_fillviewer(f, blob):
+                    continue
+                items.append({"kind": "startup", "path": p, "name": f,
+                              "bytes": os.path.getsize(p),
+                              "ours": (f == AUTOSTART_NAME)})
+            except Exception:
+                continue
+    try:
+        import winreg
+        for hive, sub, label in (
+                (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU"),
+                (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKLM"),
+                (winreg.HKEY_LOCAL_MACHINE, r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM32")):
+            try:
+                k = winreg.OpenKey(hive, sub)
+            except OSError:
+                continue
+            try:
+                i = 0
+                while True:
+                    try:
+                        n, v, _t = winreg.EnumValue(k, i)
+                    except OSError:
+                        break
+                    i += 1
+                    vl = str(v or "")
+                    if _looks_like_fillviewer(n) or _looks_like_fillviewer("", vl.encode("utf-16-le", "ignore")):
+                        items.append({"kind": "run", "hive": label, "name": n, "value": vl, "ours": False})
+            finally:
+                winreg.CloseKey(k)
+    except Exception:
+        pass
+    try:
+        if service_task_exists():
+            items.append({"kind": "task", "name": SERVICE_TASK, "ours": False})
+    except Exception:
+        pass
+    return items
+
+
+def autostart_clean(keep_ours=True):
+    """清理所有非本程序写入的自启项（.lnk/.cmd/Run 键/计划任务），先备份到 logs/。"""
+    removed = []
+    failed = []
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    bak = os.path.join(ROOT, "logs", "autostart_backup_" + stamp)
+    for it in autostart_scan():
+        if it.get("kind") == "startup":
+            if keep_ours and it.get("ours"):
+                continue
+            try:
+                if not os.path.isdir(bak):
+                    os.makedirs(bak, exist_ok=True)
+                shutil.copyfile(it["path"], os.path.join(bak, it["name"]))
+            except Exception:
+                pass
+            try:
+                os.remove(it["path"])
+                removed.append(it["path"])
+            except Exception as e:
+                failed.append("%s: %s" % (it["path"], e))
+        elif it.get("kind") == "run":
+            try:
+                import winreg
+                hive = {"HKCU": winreg.HKEY_CURRENT_USER,
+                        "HKLM": winreg.HKEY_LOCAL_MACHINE,
+                        "HKLM32": winreg.HKEY_LOCAL_MACHINE}[it["hive"]]
+                sub = (r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
+                       if it["hive"] == "HKLM32"
+                       else r"Software\Microsoft\Windows\CurrentVersion\Run")
+                k = winreg.OpenKey(hive, sub, 0, winreg.KEY_SET_VALUE)
+                try:
+                    winreg.DeleteValue(k, it["name"])
+                finally:
+                    winreg.CloseKey(k)
+                removed.append("%s: %s" % (it["hive"], it["name"]))
+            except Exception as e:
+                failed.append("%s %s: %s" % (it["hive"], it["name"], e))
+        elif it.get("kind") == "task":
+            ok, _out = _task_cmd(["/delete", "/tn", SERVICE_TASK, "/f"])
+            (removed if ok else failed).append("task: " + SERVICE_TASK)
+    return {"removed": removed, "failed": failed, "backup": bak if os.path.isdir(bak) else ""}
+
+
 def list_models():
     d = os.path.join(ROOT, "models")
     out = []
@@ -1847,6 +1964,10 @@ class Handler(SimpleHTTPRequestHandler):
             # 一次性写值确认 token（P0-3）
             self._json({"ok": True, "t": write_token_new(self.client_address[0])})
             return
+        if self.path.startswith("/api/autostart/scan"):
+            self._json({"ok": True, "enabled": autostart_enabled(),
+                        "path": autostart_path(), "items": autostart_scan()})
+            return
         if self.path.startswith("/api/rest/probe"):
             # 供配置台「测试连接」用：真正打一次 REST
             try:
@@ -2010,6 +2131,16 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ---------------- POST ----------------
     def do_POST(self):
+        if self.path.startswith("/api/autostart/clean"):
+            if not self._same_origin():
+                return self._json({"ok": False, "error": "forbidden"}, 403)
+            try:
+                r = autostart_clean(keep_ours=True)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 500)
+            r["ok"] = True
+            r["items"] = autostart_scan()
+            return self._json(r)
         if self.path.startswith("/api/config"):
             if not self._same_origin():
                 return self._json({"ok": False, "error": "跨站请求被拒绝"}, 403)

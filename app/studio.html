@@ -361,6 +361,9 @@
     </div>
     <div class="muted" style="font-size:11px;margin:-4px 0 6px 0">项目 / 模型留空＝沿用当前项目自己的设置；选了模型则打开运行画面时用它覆盖。</div>
     <div class="row"><button class="primary" id="btnRtSave" style="flex:1">保存运行选项</button></div>
+    <div class="row"><button class="sm" id="btnAutoScan" style="flex:1">扫描开机自启项</button></div>
+    <div class="row"><button class="sm" id="btnAutoClean" style="flex:1">清理其它自启项（保留本程序的）</button></div>
+    <div class="muted" id="sAutoList" style="font-size:11px;word-break:break-all"></div>
     <div class="muted" id="rtStatus" style="font-size:11px;word-break:break-all"></div>
 
     <h3>刷新与延迟</h3>
@@ -2954,6 +2957,53 @@ async function svcTrust() {
   if (b2) b2.addEventListener('click', svcProbe);
   if (b3) b3.addEventListener('click', svcTrust);
   svcCfg();
+})();
+
+// ---------------- 开机自启项扫描 / 清理 ----------------
+function autoListText(items) {
+  if (!items || !items.length) return '没有检测到任何会开机自启本程序的入口。';
+  return '检测到 ' + items.length + ' 个自启入口：' + items.map(it => {
+    if (it.kind === 'startup') {
+      return (it.ours ? '[本程序] ' : '[其它] ') + it.name + '（' + it.bytes + ' B）';
+    }
+    if (it.kind === 'run') return '[注册表 ' + it.hive + '] ' + it.name + ' = ' + it.value;
+    if (it.kind === 'task') return '[计划任务] ' + it.name;
+    return JSON.stringify(it);
+  }).join('；');
+}
+
+async function autoScan(showOk) {
+  const out = document.getElementById('sAutoList');
+  try {
+    const j = await fetch('/api/autostart/scan').then(r => r.json());
+    if (out) out.textContent = (j.enabled ? '本程序自启：已启用。' : '本程序自启：未启用。') + autoListText(j.items);
+    return j.items || [];
+  } catch (e) {
+    if (out) out.textContent = '扫描失败：' + e.message;
+    return [];
+  }
+}
+
+async function autoClean() {
+  const out = document.getElementById('sAutoList');
+  if (out) out.textContent = '正在清理…';
+  try {
+    const j = await fetch('/api/autostart/clean', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    }).then(r => r.json());
+    if (!j.ok) { if (out) out.textContent = '清理失败：' + (j.error || ''); return; }
+    const rm = (j.removed || []).length, bad = (j.failed || []).length;
+    if (out) out.textContent = '已清理 ' + rm + ' 项' + (bad ? ('，失败 ' + bad + ' 项') : '')
+      + (j.backup ? ('，备份目录：' + j.backup) : '') + '。' + autoListText(j.items);
+  } catch (e) { if (out) out.textContent = '清理失败：' + e.message; }
+}
+
+(function () {
+  const a = document.getElementById('btnAutoScan');
+  const b = document.getElementById('btnAutoClean');
+  if (a) a.addEventListener('click', () => autoScan(true));
+  if (b) b.addEventListener('click', autoClean);
+  if (a) autoScan(false);
 })();
 </script>
 </body>
